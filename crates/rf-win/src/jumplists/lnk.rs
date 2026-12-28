@@ -16,6 +16,8 @@ pub struct LinkFacts {
     /// The file system path the link (or shell item) points at; `None` for a target that is not a file (a packaged app, a control
     /// panel page).
     pub target: Option<PathBuf>,
+    /// The shell link recorded a directory, even if its drive is offline now.
+    pub is_dir: bool,
     pub arguments: String,
     pub working_dir: Option<PathBuf>,
     /// The icon location with `%variables%` expanded, and its index.
@@ -209,7 +211,7 @@ fn prop_bool(store: &windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore
 /// What a loaded shell link says.
 fn facts_of(link: &windows::Win32::UI::Shell::IShellLinkW) -> LinkFacts {
     use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_AppUserModel_IsDestListSeparator, PKEY_Title};
-    use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, WIN32_FIND_DATAW};
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
     use windows::core::Interface;
     let mut f = LinkFacts::default();
@@ -220,6 +222,7 @@ fn facts_of(link: &windows::Win32::UI::Shell::IShellLinkW) -> LinkFacts {
             let p = pwstr_to_string(&buf);
             if !p.is_empty() {
                 f.target = Some(PathBuf::from(p));
+                f.is_dir = fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
             }
         }
         buf.fill(0);

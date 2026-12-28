@@ -5676,6 +5676,8 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Sağ tık menülerinde Windows Dosya Gezgini'nin simgeleri, görünümün geri kalanı değişmeden")),
         sw("menu-win-icons", p, s.menu_windows_icons, |s, v| s.menu_windows_icons = v),
     ))));
+    #[cfg(windows)]
+    v.push((ag(AppearanceGroup::Sidebar), quick_access_card(p, cx.has_global::<ReadingQuickAccess>())));
     let hidden = s.sidebar_hidden.clone();
     let libs = s.show_libraries;
     let user_folders = s.sidebar_user_folders;
@@ -10013,6 +10015,92 @@ fn notice_on(origin: AnyWindowHandle, title: &str, message: String, cx: &mut App
     log::warn!("a notice could not be shown: {title}: {message}");
 }
 
+#[cfg(windows)]
+struct ReadingQuickAccess;
+#[cfg(windows)]
+impl Global for ReadingQuickAccess {}
+
+#[cfg(windows)]
+fn quick_access_card(p: &Palette, reading: bool) -> AnyElement {
+    card(
+        p,
+        L::Pin,
+        t!("Dosya Gezgini'nden sabitlenen klasörleri içe aktar"),
+        Some(t!("Hızlı Erişim'e sabitlenen klasörleri kenar çubuğuna ekler. Mevcut sıralamayı korur ve yinelenenleri atlar.")),
+        if reading {
+            div().text_sm().text_color(p.text_secondary).child(t!("Okunuyor…")).into_any_element()
+        } else {
+            button("sb-import-quick-access", p, t!("İçe aktar"), import_quick_access)
+        },
+    )
+}
+
+#[cfg(windows)]
+fn import_quick_access(window: &mut Window, cx: &mut App) {
+    if cx.has_global::<ReadingQuickAccess>() {
+        return;
+    }
+    let origin = window.window_handle();
+    let project = cx.global::<Settings>().project_open.clone();
+    cx.set_global(ReadingQuickAccess);
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        let read = cx.background_spawn(async {
+            let folders = rf_win::jumplists::quick_access_folders()?;
+            // The default pins include hidden folders that the sidebar may not be showing.
+            let defaults = rf_win::known_folders().into_iter().map(|(_, path)| path).collect();
+            Some((folders, defaults))
+        }).await;
+        cx.update(|cx| {
+            cx.remove_global::<ReadingQuickAccess>();
+            cx.refresh_windows();
+            let s = cx.global::<Settings>();
+            let message = match read {
+                None => t!("Dosya Gezgini'nin Hızlı Erişim listesi okunamadı. Yeniden deneyin.").to_string(),
+                Some((folders, _)) if folders.is_empty() => t!("Hızlı Erişim'de sabitlenmiş klasör bulunamadı.").to_string(),
+                Some(_) if s.project_open != project => t!("Açık proje değişti. Klasörleri içe aktarmak için yeniden deneyin.").to_string(),
+                Some((folders, defaults)) => {
+                    // Merge into the current list so edits made while Explorer was being read survive (issue 4324).
+                    let mut pins = s.pinned.clone().unwrap_or(defaults);
+                    let added = append_quick_access(&mut pins, folders);
+                    if added > 0 {
+                        settings::update(cx, |s| s.pinned = Some(pins));
+                    }
+                    match added {
+                        0 => t!("Hızlı Erişim'deki tüm klasörler zaten sabitlenmiş.").to_string(),
+                        1 => t!("Kenar çubuğuna bir klasör eklendi.").to_string(),
+                        n => t!("Kenar çubuğuna {n} klasör eklendi.").replace("{n}", &n.to_string()),
+                    }
+                }
+            };
+            notice_on(origin, t!("Dosya Gezgini'nden sabitlenen klasörleri içe aktar"), message, cx);
+        });
+    }).detach();
+}
+
+#[cfg(windows)]
+fn append_quick_access(pins: &mut Vec<PathBuf>, folders: Vec<PathBuf>) -> usize {
+    use rf_core::navtree::norm;
+    let before = pins.len();
+    let mut seen: HashSet<_> = pins.iter().map(|p| norm(p)).collect();
+    pins.extend(folders.into_iter().filter(|p| seen.insert(norm(p))));
+    pins.len() - before
+}
+
+#[cfg(all(test, windows))]
+mod quick_access_tests {
+    use super::{PathBuf, append_quick_access};
+
+    #[test]
+    fn keeps_existing_pins_and_adds_each_new_folder_once_in_order() {
+        let mut pins = vec![PathBuf::from(r"D:\Work"), PathBuf::from(r"C:\Users\me\Desktop")];
+        let folders = [r"\\Server\Share\Art", r"d:/work/", r"C:\Projects", r"\\server\share\art\", r"C:\Users\me\Desktop"].map(PathBuf::from);
+        assert_eq!(append_quick_access(&mut pins, folders.to_vec()), 2);
+        assert_eq!(append_quick_access(&mut pins, folders.to_vec()), 0);
+        assert_eq!(pins, [r"D:\Work", r"C:\Users\me\Desktop", r"\\Server\Share\Art", r"C:\Projects"].map(PathBuf::from));
+    }
+}
+
 /// Runs a Windows file dialog on the shell thread and applies the result.
 fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget) {
     let origin = window.window_handle();
@@ -10671,6 +10759,20 @@ mod search_tests {
             assert_eq!(matching(noted.clone(), q).len(), 1, "query {q:?} missed");
         }
         assert!(matching(noted, "F8").is_empty());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn quick_access_import_is_searchable_on_the_sidebar_page() {
+        COLLECT.with(|c| *c.borrow_mut() = Some(Vec::new()));
+        super::ag(super::AppearanceGroup::Sidebar);
+        let _ = super::quick_access_card(&Palette::light(), false);
+        let entries = COLLECT.with(|c| c.borrow_mut().take()).unwrap();
+        for query in ["quick access", "import pinned folders", "file explorer"] {
+            let hits = matching(entries.clone(), query);
+            assert_eq!(hits.len(), 1, "{query}");
+            assert_eq!(hits[0].sub, Sub::AppearanceSidebar);
+        }
     }
 
     #[test]

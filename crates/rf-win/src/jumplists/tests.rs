@@ -104,6 +104,7 @@ fn facts_of(path: &str) -> LinkFacts {
 fn shell_links_built_by_hand_load_from_memory_with_everything_the_item_needs() {
     let full = L {
         target: Some(r"C:\Windows\System32\notepad.exe".into()),
+        is_dir: false,
         args: Some("--new-window".into()),
         working_dir: Some(r"C:\Work".into()),
         icon: Some((r"%SystemRoot%\System32\shell32.dll".into(), 5)),
@@ -128,6 +129,41 @@ fn shell_links_built_by_hand_load_from_memory_with_everything_the_item_needs() {
     assert!(facts[1].as_ref().expect("the separator loads").separator);
     assert!(facts[2].is_none(), "three bytes are not a shell link");
     assert_eq!(facts[3].as_ref().unwrap().target.as_deref(), Some(Path::new(r"C:\docs\a.txt")));
+}
+
+#[test]
+fn quick_access_reads_only_pinned_folders_in_explorer_order() {
+    let mut be = Fake::new(&[]);
+    let folder = |path| Some(L { is_dir: true, ..doc(path) });
+    be.put(appid::AUTOMATIC_EXT, "Microsoft.Windows.Explorer", automatic_file(4, &[
+        (e(1, Some(2), 12, r"C:\Work"), folder(r"C:\Work")),
+        (e(2, None, 20, r"C:\Frequent"), folder(r"C:\Frequent")),
+        (e(3, Some(1), 10, r"C:\readme.txt"), Some(doc(r"C:\readme.txt"))),
+        (e(4, Some(0), 8, "::{Downloads}"), folder(r"D:\Downloads")),
+        (e(5, Some(3), 5, "::{Virtual}"), Some(L::default())),
+    ]));
+    assert_eq!(quick_access_from(&be).unwrap(), [PathBuf::from(r"D:\Downloads"), PathBuf::from(r"C:\Work")]);
+    assert_eq!(be.links_calls.borrow()[0].1, 4, "the frequent folder's link was not loaded");
+    assert!(be.asked.borrow().is_empty());
+    be.slow_links = true;
+    assert!(quick_access_from(&be).is_none(), "a timeout is not an empty list");
+}
+
+#[test]
+fn quick_access_distinguishes_no_pins_from_an_unreadable_list() {
+    let mut be = Fake::new(&[]);
+    let id = "Microsoft.Windows.Explorer";
+    be.put(appid::AUTOMATIC_EXT, id, vec![0; 10]);
+    assert!(quick_access_from(&be).is_none());
+    be.put(appid::AUTOMATIC_EXT, id, automatic_file(4, &[(e(1, Some(0), 9, "missing"), None)]));
+    assert!(quick_access_from(&be).is_none());
+    let empty = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+    be.put(appid::AUTOMATIC_EXT, id, empty.into_inner().into_inner());
+    assert_eq!(quick_access_from(&be), Some(vec![]));
+    be.put(appid::AUTOMATIC_EXT, id, automatic_file(4, &[]));
+    be.torn_once.borrow_mut().insert((appid::AUTOMATIC_EXT.into(), appid::file_stem(appid::app_id(id))));
+    assert_eq!(quick_access_from(&be), Some(vec![]));
+    assert!(be.links_calls.borrow().is_empty());
 }
 
 #[test]

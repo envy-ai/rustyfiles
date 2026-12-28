@@ -247,6 +247,46 @@ pub fn read(app: &AppKey, limit: usize) -> JumpList {
     read_detailed(&Real, app, limit, BUDGET).0
 }
 
+/// File Explorer keeps its Quick access pins in its automatic jump list (issue 4324).
+/// Read only those links, on a worker thread. None means the list could not be read.
+pub fn quick_access_folders() -> Option<Vec<PathBuf>> {
+    quick_access_from(&Real)
+}
+
+fn quick_access_from(be: &dyn Backend) -> Option<Vec<PathBuf>> {
+    let stem = appid::file_stem(appid::app_id("Microsoft.Windows.Explorer"));
+    let read = || quick_access_links(&be.file(appid::AUTOMATIC_EXT, &stem)?);
+    let blobs = read().or_else(|| {
+        // Explorer rewrites the file in place.
+        std::thread::sleep(TORN_READ_PAUSE);
+        read()
+    })?;
+    if blobs.is_empty() {
+        return Some(Vec::new());
+    }
+    // A known folder can have a shell name instead of a path in DestList. The link
+    // gives both the path and the directory bit without probing a network share.
+    let links = be.links(blobs, BUDGET)?;
+    if links.iter().all(Option::is_none) {
+        return None;
+    }
+    Some(links.into_iter().flatten().filter(|l| l.is_dir).filter_map(|l| l.target).filter(|p| p.is_absolute()).collect())
+}
+
+fn quick_access_links(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let Some((list, mut streams)) = read_destlist(bytes) else {
+        // An empty file or a compound file without a DestList yet has no pins.
+        return (!automatic_file_looks_torn(bytes)).then(Vec::new);
+    };
+    let pins = list.pinned();
+    if pins.len() != list.declared_pinned as usize {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let blobs: Vec<_> = pins.iter().filter(|e| seen.insert(e.number)).filter_map(|e| streams.get(e.number)).collect();
+    (pins.is_empty() || !blobs.is_empty()).then_some(blobs)
+}
+
 /// [`read`] with a backend and a budget of the caller's choosing, and the [`Report`].
 pub fn read_detailed(be: &dyn Backend, app: &AppKey, limit: usize, budget: Duration) -> (JumpList, Report) {
     let started = Instant::now();

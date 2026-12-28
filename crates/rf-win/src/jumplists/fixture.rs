@@ -11,6 +11,7 @@ use super::destlist::{self, DestEntry};
 pub struct L {
     /// A local file path (stored in the link info, as Windows does for a plain file).
     pub target: Option<String>,
+    pub is_dir: bool,
     pub args: Option<String>,
     pub working_dir: Option<String>,
     pub icon: Option<(String, i32)>,
@@ -202,7 +203,8 @@ pub fn lnk(l: &L) -> Vec<u8> {
     v.extend_from_slice(&0x4Cu32.to_le_bytes());
     v.extend_from_slice(&super::custom::LINK_CLSID);
     v.extend_from_slice(&flags.to_le_bytes());
-    v.extend_from_slice(&0x20u32.to_le_bytes()); // FILE_ATTRIBUTE_ARCHIVE
+    let attrs = if l.is_dir { 0x10u32 } else { 0x20u32 }; // FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_ARCHIVE
+    v.extend_from_slice(&attrs.to_le_bytes());
     v.extend_from_slice(&[0u8; 24]); // three FILETIMEs
     v.extend_from_slice(&0u32.to_le_bytes()); // file size
     v.extend_from_slice(&l.icon.as_ref().map_or(0, |(_, i)| *i).to_le_bytes());
